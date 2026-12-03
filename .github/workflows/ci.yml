@@ -29,7 +29,8 @@ jobs:
       - name: Dipendenze dei test
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq pyyaml yamllint shellcheck
+          sudo apt-get install -y -qq shellcheck
+          python3 -m pip install --quiet pyyaml
 
       - name: Valida compose, script bash e python
         run: make validate
