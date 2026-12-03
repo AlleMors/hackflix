@@ -2095,6 +2095,23 @@ class TestGetScript(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("[dry-run]", proc.stdout)
 
+    def test_dry_run_senza_repo_completa_non_fallisce(self):
+        """Da una directory vuota (come il one-liner) non c'e' scripts/install.sh:
+        in dry-run il clone e' simulato e la cosa non deve essere un errore."""
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            shutil.copy(self.SCRIPT, work / "get.sh")
+            (work / "get.sh").chmod(0o755)
+            proc = subprocess.run(
+                ["bash", str(work / "get.sh"), "--dry-run", "--no-vpn"],
+                capture_output=True, text=True, timeout=120, cwd=str(work),
+                env=dict(os.environ, NO_COLOR="1"),
+            )
+            out = proc.stdout + proc.stderr
+            self.assertEqual(proc.returncode, 0, out)
+            self.assertIn("dry-run: repository non scaricata davvero", out)
+            self.assertIn("Installazione completata", out)
+
     def test_la_scelta_vpn_arriva_a_install_sh(self):
         proc = self._run("--dry-run", "--no-vpn")
         self.assertIn("--no-vpn", proc.stdout)

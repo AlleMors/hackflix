@@ -147,11 +147,21 @@ else
   log_ok "repository scaricata"
 fi
 
-[[ -f "$REPO_DIR/scripts/install.sh" ]] || die "scripts/install.sh non trovato in $REPO_DIR"
+# In dry-run il clone e' solo stampato: la repo non esiste ancora e i controlli
+# sui file verrebbero meno. Lo si dice esplicitamente invece di fallire.
+if (( DRY_RUN )) && [[ ! -f "$REPO_DIR/scripts/install.sh" ]]; then
+  log_warn "dry-run: repository non scaricata davvero, i passi successivi sono simulati."
+  REPO_DIR_MANCANTE=1
+else
+  REPO_DIR_MANCANTE=0
+  [[ -f "$REPO_DIR/scripts/install.sh" ]] || die "scripts/install.sh non trovato in $REPO_DIR"
+fi
 
 # --- 4. Installazione ---------------------------------------------------------
 log_step "Installazione (scripts/install.sh)"
-if (( DRY_RUN )); then
+if (( REPO_DIR_MANCANTE )); then
+  run bash "$REPO_DIR/scripts/install.sh" "${INSTALL_ARGS[@]}"
+elif (( DRY_RUN )); then
   run bash "$REPO_DIR/scripts/install.sh" "${INSTALL_ARGS[@]}"
 else
   [[ "${EUID:-$(id -u)}" -eq 0 ]] || die "serve 'sudo' per creare la directory di deploy: sudo bash get.sh"
@@ -191,11 +201,15 @@ else
 fi
 
 log_step "Installazione completata"
+PORTA_UI="5055"
+if [[ -f "$TARGET/.env" ]]; then
+  PORTA_UI="$(grep -E '^JELLYSEERR_PORT=' "$TARGET/.env" 2>/dev/null | tail -n1 | cut -d= -f2- || echo 5055)"
+fi
 cat <<EOF
 
   Apri l'interfaccia di richieste:
 
-      http://IP_DEL_SERVER:$(grep -E '^JELLYSEERR_PORT=' "$TARGET/.env" 2>/dev/null | tail -n1 | cut -d= -f2- || echo 5055)
+      http://IP_DEL_SERVER:${PORTA_UI}
 
   Poi controlla lo stato completo con:
 
