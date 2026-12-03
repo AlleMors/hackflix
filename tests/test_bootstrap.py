@@ -751,13 +751,18 @@ class TestInstallAggiornamento(unittest.TestCase):
             (target / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
             (target / ".env").write_text("PUID=0\nPGID=0\n", encoding="utf-8")
 
+            # L'uid deve essere quello reale del processo: con un valore fisso
+            # (es. 1000) il chown renderebbe il .env (mode 600) illeggibile su
+            # un runner con uid diverso, facendo fallire i test in CI.
+            uid, gid = str(os.getuid()), str(os.getgid())
             proc = subprocess.run(
-                ["bash", str(self.SCRIPT), "--target", str(target), "--puid", "1000", "--pgid", "1000"],
+                ["bash", str(self.SCRIPT), "--target", str(target),
+                 "--puid", uid, "--pgid", gid],
                 capture_output=True, text=True, timeout=180,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             contenuto = (target / ".env").read_text(encoding="utf-8")
-            self.assertEqual(contenuto, "PUID=1000\nPGID=1000\n")
+            self.assertEqual(contenuto, f"PUID={uid}\nPGID={gid}\n")
 
 
 class TestDiagnoseGluetun(unittest.TestCase):
