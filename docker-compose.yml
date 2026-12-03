@@ -1,0 +1,311 @@
+# =============================================================================
+#  Hackflix - "Netflix personale" self-hosted
+#  Stack: Gluetun (VPN) + qBittorrent + Prowlarr + Radarr + Sonarr
+#         + Jellyfin + Jellyseerr + FlareSolverr
+# -----------------------------------------------------------------------------
+#  Uso:
+#    1) cp .env.example .env   e personalizza i valori
+#    2) docker compose up -d
+#    3) python3 scripts/bootstrap.py   (wiring automatico delle API)
+#
+#  Tutti i valori hanno un default sensato: il file si avvia anche senza .env,
+#  ma la VPN NON funziona senza le tue chiavi. Vedi docs/04-vpn-gluetun.md.
+#
+#  Senza VPN (VPN_ENABLED=false), aggiungi l'override:
+#     docker compose -f docker-compose.yml -f docker-compose.novpn.yml up -d
+#  gli script lo fanno da soli; richiede Docker Compose v2.24.4 o successivo.
+#
+#  Nota: la chiave "version:" non e' piu' usata da Docker Compose v2.
+# =============================================================================
+
+name: mediastack
+
+# -----------------------------------------------------------------------------
+#  ANCORE COMUNI
+# -----------------------------------------------------------------------------
+x-common-env: &common-env
+  PUID: ${PUID:-1000}
+  PGID: ${PGID:-1000}
+  TZ: ${TZ:-Europe/Rome}
+  UMASK: ${UMASK:-002}
+
+# Rotazione dei log: evita che i log Docker riempiano il disco.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# -----------------------------------------------------------------------------
+#  SERVIZI
+#
+#  REGOLA D'ORO DEI VOLUMI
+#  Dentro OGNI container i percorsi devono essere identici:
+#     /data/media     -> libreria finale (film, serie)
+#     /data/downloads -> area di download temporanei
+#  E' la condizione per cui Radarr/Sonarr possono usare hardlink e "atomic
+#  move" invece di copiare i file. Vedi docs/05-storage-hardlink.md.
+# -----------------------------------------------------------------------------
+services:
+
+  # ---------------------------------------------------------------------------
+  #  VPN - tutto il traffico torrent passa di qui (kill-switch incluso)
+  # ---------------------------------------------------------------------------
+  gluetun:
+    image: qmcgaw/gluetun:${GLUETUN_TAG:-v3.41.3}
+    container_name: gluetun
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      # Le porte di qBittorrent sono pubblicate QUI, non sul servizio qbittorrent:
+      # qbittorrent condivide lo stack di rete di gluetun (network_mode: service:gluetun).
+      - "${QBIT_WEBUI_PORT:-8080}:${QBIT_WEBUI_PORT:-8080}"         # WebUI qBittorrent
+      - "${QBIT_TORRENT_PORT:-6881}:${QBIT_TORRENT_PORT:-6881}"     # peer TCP
+      - "${QBIT_TORRENT_PORT:-6881}:${QBIT_TORRENT_PORT:-6881}/udp" # peer UDP
+    volumes:
+      - ${DATA_ROOT:-./data}/gluetun:/gluetun
+    environment:
+      <<: *common-env
+      # --- Provider -----------------------------------------------------------
+      VPN_SERVICE_PROVIDER: ${VPN_SERVICE_PROVIDER:-mullvad}
+      VPN_TYPE: ${VPN_TYPE:-wireguard}
+      # --- WireGuard ----------------------------------------------------------
+      WIREGUARD_PRIVATE_KEY: ${WIREGUARD_PRIVATE_KEY:-}
+      WIREGUARD_ADDRESSES: ${WIREGUARD_ADDRESSES:-}
+      # Opzionali: con Mullvad/ProtonVPN/NordVPN sono ricavati automaticamente
+      # dall'elenco server; servono solo con server custom.
+      WIREGUARD_PUBLIC_KEY: ${WIREGUARD_PUBLIC_KEY:-}
+      WIREGUARD_ENDPOINT_IP: ${WIREGUARD_ENDPOINT_IP:-}
+      WIREGUARD_ENDPOINT_PORT: ${WIREGUARD_ENDPOINT_PORT:-}
+      # --- OpenVPN (fallback) -------------------------------------------------
+      OPENVPN_USER: ${OPENVPN_USER:-}
+      OPENVPN_PASSWORD: ${OPENVPN_PASSWORD:-}
+      # --- NordVPN ------------------------------------------------------------
+      NORDVPN_ACCESS_TOKEN: ${NORDVPN_ACCESS_TOKEN:-}
+      # --- Selezione server ---------------------------------------------------
+      SERVER_COUNTRIES: ${SERVER_COUNTRIES:-}
+      SERVER_CITIES: ${SERVER_CITIES:-}
+      SERVER_HOSTNAMES: ${SERVER_HOSTNAMES:-}
+      # Solo Mullvad: "yes" usa esclusivamente server di proprieta' Mullvad.
+      OWNED_ONLY: ${OWNED_ONLY:-}
+      # --- Firewall -----------------------------------------------------------
+      # Rete locale + rete Docker dello stack: senza questi, i container dentro
+      # il namespace di Gluetun non riescono a parlare con Radarr/Sonarr/host.
+      FIREWALL_OUTBOUND_SUBNETS: ${LAN_SUBNET:-192.168.1.0/24},${STACK_SUBNET:-172.28.0.0/16}
+      # Porte accettate in ingresso dal namespace VPN. La 8080 serve a Radarr e
+      # Sonarr per raggiungere la WebUI di qBittorrent all'indirizzo
+      # http://gluetun:8080.
+      FIREWALL_INPUT_PORTS: ${FIREWALL_INPUT_PORTS:-8080}
+      # Porte accettate in ingresso SOLO dall'interfaccia VPN: qui va la porta
+      # di port-forwarding assegnata dal provider (es. 4567).
+      FIREWALL_VPN_INPUT_PORTS: ${VPN_INPUT_PORTS:-}
+      # --- Port forwarding (ProtonVPN / PIA / Perfect Privacy / PrivateVPN) ---
+      VPN_PORT_FORWARDING: ${VPN_PORT_FORWARDING:-off}
+      VPN_PORT_FORWARDING_PROVIDER: ${VPN_PORT_FORWARDING_PROVIDER:-}
+      VPN_PORT_FORWARDING_STATUS_FILE: /gluetun/forwarded_port
+      # Aggiorna automaticamente la porta in ascolto di qBittorrent quando il
+      # provider ne assegna una nuova. Richiede "Bypass authentication for
+      # clients on localhost" attivo in qBittorrent (lo imposta anche
+      # scripts/bootstrap.py se VPN_PORT_FORWARDING=on). Vedi docs/04.
+      # VPN_PORT_FORWARDING_UP_COMMAND: >-
+      #   /bin/sh -c 'wget -O- -nv --retry-connrefused --post-data
+      #   "json={\"listen_port\":{{PORT}},\"current_network_interface\":\"{{VPN_INTERFACE}}\",\"random_port\":false,\"upnp\":false}"
+      #   http://127.0.0.1:8080/api/v2/app/setPreferences'
+      # VPN_PORT_FORWARDING_DOWN_COMMAND: >-
+      #   /bin/sh -c 'wget -O- -nv --retry-connrefused --post-data
+      #   "json={\"listen_port\":0,\"current_network_interface\":\"lo\"}"
+      #   http://127.0.0.1:8080/api/v2/app/setPreferences'
+      # --- DNS -----------------------------------------------------------------
+      # DNS_SERVER=on cifra le richieste DNS (DNS over TLS). "DOT" era il nome
+      # vecchio e continua a funzionare: entrambi sono passati, cosi' un .env
+      # esistente con DOT=on/off non si rompe.
+      DNS_SERVER: ${DNS_SERVER:-}
+      DOT: ${DOT:-}
+      # --- Diagnostica --------------------------------------------------------
+      BLOCK_MALICIOUS: ${BLOCK_MALICIOUS:-on}
+      # Nota: HEALTH_VPN_DURATION_INITIAL e' OBSOLETA in Gluetun v3.41 e
+      # generava un warning a ogni avvio. Il nome corretto e' al plurale.
+      HEALTH_TARGET_ADDRESSES: ${HEALTH_TARGET_ADDRESSES:-1.1.1.1:443}
+    networks:
+      - mediastack
+    # L'immagine include gia' un HEALTHCHECK che valida tunnel, DNS e IP pubblico:
+    # e' quello che rende affidabile il "condition: service_healthy" qui sotto.
+
+  # ---------------------------------------------------------------------------
+  #  CLIENT TORRENT - vive dentro il namespace di rete di Gluetun
+  # ---------------------------------------------------------------------------
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:${LSIO_TAG:-latest}
+    container_name: qbittorrent
+    restart: unless-stopped
+    network_mode: "service:gluetun"   # <-- kill-switch: senza VPN non c'e' rete
+    depends_on:
+      gluetun:
+        condition: service_healthy
+    environment:
+      <<: *common-env
+      WEBUI_PORT: ${QBIT_WEBUI_PORT:-8080}
+      TORRENTING_PORT: ${QBIT_TORRENT_PORT:-6881}
+    volumes:
+      - ${DATA_ROOT:-./data}/qbittorrent:/config
+      - ${MEDIA_ROOT:-./media}:/data/media
+      - ${DOWNLOADS_ROOT:-./downloads}:/data/downloads
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  #  INDEXER MANAGER
+  # ---------------------------------------------------------------------------
+  prowlarr:
+    image: lscr.io/linuxserver/prowlarr:${LSIO_TAG:-latest}
+    container_name: prowlarr
+    restart: unless-stopped
+    ports:
+      - "${PROWLARR_PORT:-9696}:9696"
+    environment:
+      <<: *common-env
+    volumes:
+      - ${DATA_ROOT:-./data}/prowlarr:/config
+    networks:
+      - mediastack
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9696/ping || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  #  FILM
+  # ---------------------------------------------------------------------------
+  radarr:
+    image: lscr.io/linuxserver/radarr:${LSIO_TAG:-latest}
+    container_name: radarr
+    restart: unless-stopped
+    ports:
+      - "${RADARR_PORT:-7878}:7878"
+    environment:
+      <<: *common-env
+    volumes:
+      - ${DATA_ROOT:-./data}/radarr:/config
+      - ${MEDIA_ROOT:-./media}:/data/media
+      - ${DOWNLOADS_ROOT:-./downloads}:/data/downloads
+    networks:
+      - mediastack
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:7878/ping || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  #  SERIE TV
+  # ---------------------------------------------------------------------------
+  sonarr:
+    image: lscr.io/linuxserver/sonarr:${LSIO_TAG:-latest}
+    container_name: sonarr
+    restart: unless-stopped
+    ports:
+      - "${SONARR_PORT:-8989}:8989"
+    environment:
+      <<: *common-env
+    volumes:
+      - ${DATA_ROOT:-./data}/sonarr:/config
+      - ${MEDIA_ROOT:-./media}:/data/media
+      - ${DOWNLOADS_ROOT:-./downloads}:/data/downloads
+    networks:
+      - mediastack
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8989/ping || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # ---------------------------------------------------------------------------
+  #  MEDIA SERVER
+  # ---------------------------------------------------------------------------
+  jellyfin:
+    image: lscr.io/linuxserver/jellyfin:${LSIO_TAG:-latest}
+    container_name: jellyfin
+    restart: unless-stopped
+    ports:
+      - "${JELLYFIN_PORT:-8096}:8096"
+      # - "7359:7359/udp"   # auto-discovery dei client Jellyfin (opzionale)
+      # - "1900:1900/udp"   # discovery DLNA/UPnP (opzionale, vedi docs/06)
+    environment:
+      <<: *common-env
+      JELLYFIN_PublishedServerUrl: ${JELLYFIN_PUBLISHED_URL:-}
+    volumes:
+      - ${DATA_ROOT:-./data}/jellyfin:/config
+      - ${MEDIA_ROOT:-./media}:/data/media
+      # Nota: Jellyfin puo' scrivere nella libreria (sottotitoli, immagini).
+      # Se preferisci una libreria immutabile aggiungi ":ro" qui sopra,
+      # ma disabilita il salvataggio di sottotitoli/immagini accanto ai media.
+    networks:
+      - mediastack
+    logging: *default-logging
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8096/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # ---------------------------------------------------------------------------
+  #  INTERFACCIA DI RICHIESTA (stile Netflix)
+  # ---------------------------------------------------------------------------
+  jellyseerr:
+    # Jellyseerr e' stato rinominato "Seerr": la nuova immagine supporta i
+    # Jellyfin recenti (10.12+/12) che rifiutano l'header di autorizzazione
+    # legacy. Per tornare alla vecchia immagine: JELLYSEERR_IMAGE=fallenbagel/jellyseerr
+    image: ${JELLYSEERR_IMAGE:-ghcr.io/seerr-team/seerr}:${JELLYSEERR_TAG:-latest}
+    container_name: jellyseerr
+    restart: unless-stopped
+    ports:
+      - "${JELLYSEERR_PORT:-5055}:5055"
+    environment:
+      <<: *common-env
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      - ${DATA_ROOT:-./data}/jellyseerr:/app/config
+    networks:
+      - mediastack
+    logging: *default-logging
+
+  # ---------------------------------------------------------------------------
+  #  PROXY ANTI-CLOUDFLARE (solo per gli indexer che lo richiedono)
+  # ---------------------------------------------------------------------------
+  flaresolverr:
+    image: ghcr.io/flaresolverr/flaresolverr:${FLARESOLVERR_TAG:-latest}
+    container_name: flaresolverr
+    restart: unless-stopped
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      LOG_HTML: "false"
+      CAPTCHA_SOLVER: ${CAPTCHA_SOLVER:-none}
+      TZ: ${TZ:-Europe/Rome}
+      # Nota: FlareSolverr non usa PUID/PGID.
+    networks:
+      - mediastack
+    logging: *default-logging
+
+# -----------------------------------------------------------------------------
+#  RETE
+#  Subnet fissa e prevedibile: serve a Gluetun per aprire il firewall verso
+#  gli altri container dello stack. Se va in conflitto con la tua LAN,
+#  cambia STACK_SUBNET nel file .env.
+# -----------------------------------------------------------------------------
+networks:
+  mediastack:
+    name: mediastack
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${STACK_SUBNET:-172.28.0.0/16}

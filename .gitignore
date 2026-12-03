@@ -1,0 +1,57 @@
+# =============================================================================
+#  Hackflix - file ignorati da Git
+# =============================================================================
+
+# --- Segreti: NON committare mai questi file ---
+.env
+.env.local
+.env.*.local
+
+# --- Dati generati a runtime ------------------------------------------------
+# La struttura di cartelle è mantenuta dai file .gitkeep
+data/
+backup/
+
+downloads/*
+!downloads/.gitkeep
+!downloads/complete/
+!downloads/incomplete/
+!downloads/torrents/
+downloads/complete/*
+downloads/incomplete/*
+downloads/torrents/*
+!downloads/complete/.gitkeep
+!downloads/incomplete/.gitkeep
+!downloads/torrents/.gitkeep
+
+media/*
+!media/movies/
+!media/tv/
+media/movies/*
+media/tv/*
+!media/movies/.gitkeep
+!media/tv/.gitkeep
+
+# --- Python -----------------------------------------------------------------
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# --- Editor e sistema -------------------------------------------------------
+.vscode/
+.idea/
+*.swp
+.DS_Store
+
+# --- Personalizzazioni locali e copie di sicurezza --------------------------
+docker-compose.override.yml
+*.bak
+
+# --- Log e archivi ----------------------------------------------------------
+*.log
+*.tar.gz
+*.tar.zst
+
+# --- Copie di sanificazione (mai nel repository) ----------------------------
+*.pre-sanitize

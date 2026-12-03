@@ -1,0 +1,37 @@
+# =============================================================================
+#  Hackflix - override opzionale: stack SENZA VPN
+#
+#  Con VPN_ENABLED=false gli script usano automaticamente questo file:
+#
+#     COMPOSE_FILE=docker-compose.yml:docker-compose.novpn.yml
+#
+#  Cosa cambia rispetto a docker-compose.yml:
+#    * gluetun riceve un profilo "vpn" che non viene mai attivato: il
+#      container esiste solo se lo chiedi esplicitamente (--profile vpn);
+#    * qbittorrent NON condivide piu' il namespace di Gluetun e ha una rete
+#      propria, quindi ha accesso diretto a Internet;
+#    * le porte 8080 e 6881 vengono pubblicate da qbittorrent stesso.
+#
+#  ATTENZIONE: senza VPN il tuo IP pubblico e' visibile a tutti i peer
+#  del torrent. Usa questa modalita' solo per contenuti che hai il diritto
+#  di scaricare e se il tuo provider/paese lo consente.
+#
+#  Il file usa i tag "!reset" e "!override" di Compose: servono Docker
+#  Compose v2.24.4 o successivo. Verifica con:  docker compose version
+# =============================================================================
+
+services:
+  # Il profilo "vpn" non e' mai attivo: con questo override gluetun non parte.
+  gluetun:
+    profiles: ["vpn"]
+
+  qbittorrent:
+    # Rimuove network_mode: "service:gluetun" e la dipendenza dall'healthcheck.
+    network_mode: !reset null
+    depends_on: !reset null
+    networks:
+      - mediastack
+    ports:
+      - "${QBIT_WEBUI_PORT:-8080}:${QBIT_WEBUI_PORT:-8080}"
+      - "${QBIT_TORRENT_PORT:-6881}:${QBIT_TORRENT_PORT:-6881}"
+      - "${QBIT_TORRENT_PORT:-6881}:${QBIT_TORRENT_PORT:-6881}/udp"

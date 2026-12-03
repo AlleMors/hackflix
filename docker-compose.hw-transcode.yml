@@ -1,0 +1,26 @@
+# =============================================================================
+#  Hackflix - override opzionale: transcodifica hardware con GPU integrata
+#
+#  Intel (Quick Sync) o AMD (VA-API): Jellyfin usa la GPU invece della CPU.
+#  Utile su mini-PC/NAS con Celeron, N100, i3/i5, Ryzen con iGPU.
+#
+#  Uso:
+#     docker compose -f docker-compose.yml -f docker-compose.hw-transcode.yml up -d
+#
+#  Prima di avviare:
+#     ls -l /dev/dri                       # verifica che esistano card0 e renderD128
+#     getent group render | cut -d: -f3    # ricava il GID del gruppo "render"
+#     echo "RENDER_GID=<GID>" >> .env
+#
+#  Poi in Jellyfin: Dashboard -> Playback -> Transcoding -> Hardware acceleration
+#  scegli "Intel QuickSync (QSV)" oppure "VAAPI" e abilita i codec.
+# =============================================================================
+
+services:
+  jellyfin:
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      # Il GID del gruppo "render" dell'host (spesso 989 su Debian/Ubuntu,
+      # 107 su Arch, 44 su Fedora). Ricavalo con: getent group render
+      - "${RENDER_GID:-989}"
