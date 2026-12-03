@@ -619,8 +619,12 @@ class TestInstallScript(unittest.TestCase):
     def _run(self, *args, sudo_env=True, extra_env=None):
         env = dict(os.environ)
         if sudo_env:
-            # simula l'invocazione con sudo
-            env.update({"SUDO_UID": "1000", "SUDO_GID": "1000", "SUDO_USER": "tester"})
+            # simula l'invocazione con sudo: SUDO_UID/SUDO_GID devono essere
+            # l'utente reale del processo. Con un uid fisso (es. 1000) il chown
+            # renderebbe il .env (mode 600) illeggibile su un runner con uid
+            # diverso, facendo fallire i test in CI.
+            env.update({"SUDO_UID": str(os.getuid()), "SUDO_GID": str(os.getgid()),
+                        "SUDO_USER": "tester"})
         if extra_env:
             env.update(extra_env)
         return subprocess.run(
@@ -632,7 +636,7 @@ class TestInstallScript(unittest.TestCase):
         """Con sudo, id -u sarebbe 0: deve invece usare l'utente che ha invocato sudo."""
         with tempfile.TemporaryDirectory() as tmp:
             proc = self._run("--target", str(Path(tmp) / "stack"), "--dry-run")
-            self.assertIn("PUID:PGID           : 1000:1000", proc.stdout)
+            self.assertIn(f"PUID:PGID           : {os.getuid()}:{os.getgid()}", proc.stdout)
 
     @unittest.skipUnless(shutil.which("docker"), "docker non installato: preflight non superabile")
     def test_avvisa_se_il_env_esistente_ha_puid_zero(self):
@@ -643,7 +647,7 @@ class TestInstallScript(unittest.TestCase):
             proc = self._run("--target", str(target), "--dry-run")
             self.assertIn("PUID=0", proc.stderr)
             # avviso e suggerimento devono stare insieme, sullo stesso stream
-            self.assertIn("--puid 1000 --pgid 1000", proc.stderr)
+            self.assertIn(f"--puid {os.getuid()} --pgid {os.getgid()}", proc.stderr)
 
     @unittest.skipUnless(shutil.which("docker"), "docker non installato: preflight non superabile")
     def test_dry_run_non_crea_nulla(self):
@@ -837,10 +841,12 @@ exit 0
 """, encoding="utf-8")
         stub.chmod(0o755)
 
-    def _diagnosi(self, cwd: Path):
+    def _diagnosi(self, cwd: Path, home: Path | None = None):
         env = dict(os.environ)
         env["PATH"] = f"{self.base / 'bin'}:{env['PATH']}"
         env["NO_COLOR"] = "1"
+        if home is not None:
+            env["HOME"] = str(home)
         return subprocess.run(
             ["bash", str(self.SCRIPT)],
             capture_output=True, text=True, timeout=120, cwd=str(cwd), env=env,
@@ -861,12 +867,18 @@ exit 0
     def test_rileva_la_directory_trappola(self):
         """Lanciato dal repository (compose senza .env) deve avvisare.
 
-        Il test verifica l'avviso, non il percorso scelto: resolve_stack_dir
-        stampa "stack individuato in" solo se trova un altro candidato con .env
-        (in locale /srv/media-stack c'e', in CI no), mentre l'avviso "NON un
-        .env" c'e' sempre.
+        L'avviso scatta quando lo stack vero e' un'altra directory: qui lo si
+        costruisce in una HOME temporanea (~/media-stack), cosi' il test non
+        dipende dal fatto che /srv/media-stack esista o meno sulla macchina
+        (in CI non esiste).
         """
-        proc = self._diagnosi(self.repo)
+        home = self.base / "home"
+        stack = home / "media-stack"
+        stack.mkdir(parents=True)
+        shutil.copy(ROOT / "docker-compose.yml", stack / "docker-compose.yml")
+        (stack / ".env").write_text("PUID=1000\nPGID=1000\nVPN_ENABLED=true\n", encoding="utf-8")
+
+        proc = self._diagnosi(self.repo, home=home)
         out = proc.stdout + proc.stderr
         self.assertIn("NON un .env", out)
 
@@ -2018,7 +2030,8 @@ class TestVpnFacoltativa(unittest.TestCase):
             (target / ".env").write_text("PUID=1000\nPGID=1000\nTZ=Europe/Rome\n"
                                          "VPN_ENABLED=true\nCOMPOSE_FILE=docker-compose.yml\n",
                                          encoding="utf-8")
-            env = dict(os.environ, SUDO_UID="1000", SUDO_GID="1000", SUDO_USER="tester")
+            env = dict(os.environ, SUDO_UID=str(os.getuid()), SUDO_GID=str(os.getgid()),
+                       SUDO_USER="tester")
             proc = subprocess.run(
                 ["bash", str(ROOT / "scripts" / "install.sh"), "--target", str(target), "--no-vpn"],
                 capture_output=True, text=True, timeout=180, env=env,
