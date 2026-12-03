@@ -784,6 +784,12 @@ class TestDiagnoseGluetun(unittest.TestCase):
         self.repo.mkdir()
         shutil.copy(ROOT / "docker-compose.yml", self.repo / "docker-compose.yml")
 
+        # file di test leggibili e scrivibili da chiunque: lo stub "docker" gira
+        # come lo stesso utente, ma su un runner con umask diverso i file del
+        # backup possono risultare illeggibili. Rende il test deterministico.
+        for f in (self.stack / "docker-compose.yml", self.stack / ".env"):
+            f.chmod(0o644)
+
         # log finti: Gluetun rifiuta la configurazione
         self.logs = self.base / "logs.txt"
         self.logs.write_text(
@@ -853,10 +859,15 @@ exit 0
         self.assertIn(f"cd {self.stack} && docker compose up -d --force-recreate", out)
 
     def test_rileva_la_directory_trappola(self):
-        """Lanciato dal repository (compose senza .env) deve avvisare."""
+        """Lanciato dal repository (compose senza .env) deve avvisare.
+
+        Il test verifica l'avviso, non il percorso scelto: resolve_stack_dir
+        stampa "stack individuato in" solo se trova un altro candidato con .env
+        (in locale /srv/media-stack c'e', in CI no), mentre l'avviso "NON un
+        .env" c'e' sempre.
+        """
         proc = self._diagnosi(self.repo)
         out = proc.stdout + proc.stderr
-        self.assertIn("stack individuato in", out)
         self.assertIn("NON un .env", out)
 
 

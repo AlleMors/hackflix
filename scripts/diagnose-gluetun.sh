@@ -24,6 +24,18 @@ STACK_DIR="$(resolve_stack_dir "$(cd -- "$SCRIPT_DIR/.." &>/dev/null && pwd)" \
 
 INVOCATION_DIR="$PWD"
 cd "$STACK_DIR"
+
+LOG_LINES=80
+RAW=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --log) LOG_LINES="${2:?}"; shift 2 ;;
+    --raw) RAW=1; shift ;;
+    -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) die "opzione sconosciuta: $1" ;;
+  esac
+done
+
 load_env_file "$STACK_DIR/.env"
 require_docker || exit 1
 COMPOSE="$(compose_cmd)"
@@ -38,17 +50,6 @@ if ! vpn_enabled; then
   echo
   exit 0
 fi
-
-LOG_LINES=80
-RAW=0
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --log) LOG_LINES="${2:?}"; shift 2 ;;
-    --raw) RAW=1; shift ;;
-    -h|--help) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) die "opzione sconosciuta: $1" ;;
-  esac
-done
 
 # Maschera un segreto lasciando visibili inizio e fine.
 mask() {
